@@ -1,0 +1,15 @@
+[Unit]
+Description=Infrasound le-potato-service (frame decode, PSD, Prometheus exporter)
+After=network.target dev-ttyACM0.device
+Wants=dev-ttyACM0.device
+
+[Service]
+Type=simple
+User=gray
+WorkingDirectory=/home/gray/infrasound/le-potato-service
+ExecStart=/home/gray/infrasound/le-potato-service/.venv/bin/python service.py --port /dev/ttyACM0 --exporter-port 9110
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

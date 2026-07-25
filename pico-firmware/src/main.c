@@ -28,7 +28,6 @@ int main(void) {
     irq_set_enabled(IO_IRQ_BANK0, true);
 
     ads1256_init();
-    ads1256_diag_dump();
 
     adxl355_init();
     adxl355_diag_dump();

@@ -3,9 +3,9 @@
 Status: **steps 1 and 2 of the PRD build order done and bench-tested** — both
 the ADS1256 (geophone channel) and ADXL355 (accelerometer channel) are
 verified working on real hardware, streaming interleaved over USB CDC. The
-geophone itself isn't connected to the ADS1256 yet — waiting on Schottky
-diodes for the input protection clamp (PRD "Input protection" section)
-before wiring millivolt-scale sensor leads to unprotected ADC inputs.
+geophone is now wired in (input protection circuitry built, 220Ω series
+damping resistor, both coil halves biased to 2.5V) and tap-tested — see
+"Known limitations" below for the gain-tuning findings.
 
 ## What's here
 
@@ -21,9 +21,8 @@ before wiring millivolt-scale sensor leads to unprotected ADC inputs.
 
 Pin mapping matches `infrasound_prd.md` exactly:
 - ADS1256 (SPI0): SCK=GP18, MOSI=GP19, MISO=GP16, CS=GP17 (manual), DRDY=GP20.
-  PGA gain defaults to 4x (`ADS1256_PGA_GAIN_CODE` in `ads1256.h`) — untuned,
-  per the PRD's open question; change this constant once the geophone is
-  attached and you can see real signal headroom.
+  PGA gain is set to 64x (`ADS1256_PGA_GAIN_CODE` in `ads1256.h`, max the
+  ADS1256 supports) — see "Known limitations" below for why.
 - ADXL355 (SPI1): SCK=GP10, MOSI=GP11, MISO=GP12, CS=GP13 (manual), DRDY=GP14.
 
 Both DRDY pins share one GPIO IRQ callback (an RP2040 SDK constraint — only
@@ -67,9 +66,32 @@ the Pico in (mounts as a USB mass-storage device), then copy the `.uf2` over.
    ways (see "Known limitations" for what this actually looked like).
 6. Once the input protection clamp is wired, connect the geophone and tap
    test — confirm raw counts move plausibly (full-scale ±2^23 for the
-   ADS1256's 24-bit signed output).
+   ADS1256's 24-bit signed output). **Done** — see "Known limitations" below
+   for the tap-test numbers and gain tuning that followed.
 
 ## Known limitations / bring-up notes
+
+- **PGA gain tuned empirically at 64x (max) after tap-testing the real
+  geophone; watch for clipping.** With the geophone wired in (protection
+  circuitry, 220Ω series damping resistor, both coil halves biased to 2.5V,
+  MUX set to AIN0−AIN1 differential), resting-noise and tap-test captures
+  were compared at 4x and 64x gain (2.5V ADS1256 reference assumed):
+
+  | | 4x (code 2) | 64x (code 6) |
+  |---|---|---|
+  | Full-scale (differential) | ±0.625V | ±39.06mV |
+  | Resting noise (stddev) | ~97.5uV RMS | ~12.5uV RMS |
+  | Observed tap peak | -2.16mV (0.35% of FS) | 25.4mV (65% of FS) |
+
+  64x gives a meaningfully lower input-referred noise floor (not just
+  quantization — the resolution increase revealed a real noise floor ~8x
+  lower in absolute terms), which is what we want for a sensitive channel.
+  The tradeoff is headroom: a solid tap already used 65% of full-scale at
+  64x, vs 0.35% at 4x, for what was (as best we can tell from two
+  uncontrolled taps) a comparably-sized knock. Decision: leave it at 64x for
+  now and revisit if real operation shows clipping (raw counts pinned near
+  +-8388608) on strong local events. 16x/32x (codes 4/5) are the fallback
+  middle ground if 64x turns out too hot.
 
 - **Text-per-sample throughput is well under the configured 100/125 SPS.**
   `printf()` over USB CDC in this SDK is slow enough per call that the

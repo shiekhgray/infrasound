@@ -304,8 +304,10 @@ physically co-aligned vertical |
 
 ## Open questions to confirm before/during implementation
 
-- PGA gain for the ADS1256 — needs empirical bench testing with the actual geophone
-  attached, not guessable in advance
+- ~~PGA gain for the ADS1256~~ — bench-tested with the geophone attached: set to
+  64x (max) for the lower noise floor, trading off headroom before clipping.
+  See `pico-firmware/README.md` "Known limitations" for the tap-test numbers.
+  Revisit if real operation shows clipping on strong events.
 - Exact SEED channel-band letter for 100 sps (H vs S band) — worth a quick lookup
   against the current SEED convention table
 - Whether X/Y axes of the ADXL355 are logged or discarded

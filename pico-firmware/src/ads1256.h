@@ -23,8 +23,10 @@
 #define ADS1256_DRATE_100SPS 0x82u
 
 // ADCON PGA[2:0] gain code: 0=1x 1=2x 2=4x 3=8x 4=16x 5=32x 6=64x.
-// Starting point per PRD — retune empirically once the geophone is attached.
-#define ADS1256_PGA_GAIN_CODE 2u
+// Bumped from 4x (code 2) to 64x (code 6) to check noise floor headroom now
+// that real tap-test signal levels are known (~mV peaks against a ~100uV
+// noise floor at 4x) — see infrasound_prd.md PGA gain open question.
+#define ADS1256_PGA_GAIN_CODE 6u
 
 void ads1256_init(void);
 int32_t ads1256_read(void);

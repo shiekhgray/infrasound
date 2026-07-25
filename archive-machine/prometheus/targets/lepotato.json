@@ -1,0 +1,9 @@
+[
+  {
+    "targets": ["lepotato.local:9110"],
+    "labels": {
+      "instance": "lepotato",
+      "station": "GARGE"
+    }
+  }
+]

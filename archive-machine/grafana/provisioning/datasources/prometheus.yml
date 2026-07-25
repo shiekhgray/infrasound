@@ -1,0 +1,15 @@
+apiVersion: 1
+
+datasources:
+  - name: Prometheus
+    uid: infrasound-prom
+    type: prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true
+    editable: false
+    jsonData:
+      # Must match global.scrape_interval in prometheus.yml, otherwise Grafana
+      # picks step sizes that alias against the real sample cadence.
+      timeInterval: 15s
+      httpMethod: POST

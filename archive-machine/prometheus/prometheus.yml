@@ -1,0 +1,40 @@
+global:
+  # The Le Potato recomputes Welch PSD every 10s (PRD Part 2, item 8).
+  # Scraping at 10s means a scrape can land mid-update and read a partially
+  # written label set. 15s is deliberately NOT a divisor of the 10s window, so
+  # scrapes drift across the update boundary instead of aliasing onto it --
+  # a torn read affects at most one sample rather than every sample.
+  # See the PRD open question on scrape-interval vs PSD-window alignment; revisit
+  # once the exporter exists (a double-buffered exporter could scrape at 10s).
+  scrape_interval: 15s
+  scrape_timeout: 10s
+  evaluation_interval: 30s
+  external_labels:
+    site: garage
+    role: archive
+
+rule_files:
+  - /etc/prometheus/alerts.yml
+
+scrape_configs:
+  # PRD Part 3, item 2: the Le Potato is a scrape target only.
+  # Prometheus does NOT expand env vars in this file, so the address lives in
+  # targets/lepotato.json instead. file_sd re-reads on change -- edit that file
+  # and the target updates with no restart and no config reload.
+  - job_name: lepotato-infrasound
+    file_sd_configs:
+      - files:
+          - /etc/prometheus/targets/*.json
+
+  # Archive machine health -- disk space for the miniSEED tree above all.
+  - job_name: archive-node
+    static_configs:
+      - targets:
+          - "node-exporter:9100"
+        labels:
+          instance: archive
+
+  - job_name: prometheus
+    static_configs:
+      - targets:
+          - "localhost:9090"

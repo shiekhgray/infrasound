@@ -1,0 +1,16 @@
+apiVersion: 1
+
+providers:
+  - name: infrasound
+    orgId: 1
+    folder: Infrasound
+    type: file
+    disableDeletion: false
+    # Edits made in the UI are overwritten from disk on the next scan.
+    # Treat the JSON files as the source of truth: export from the UI back to
+    # grafana/dashboards/ rather than editing only in the browser.
+    allowUiUpdates: false
+    updateIntervalSeconds: 30
+    options:
+      path: /var/lib/grafana/dashboards
+      foldersFromFilesStructure: false

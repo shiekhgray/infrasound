@@ -1,0 +1,61 @@
+name: infrasound
+
+services:
+  prometheus:
+    image: prom/prometheus:v3.2.1
+    container_name: infrasound-prometheus
+    restart: unless-stopped
+    user: "${UID:-1000}:${GID:-1000}"
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
+      # Bind the directory, not the file: file_sd needs to see edits, and a
+      # bind-mounted single file breaks on editors that replace via rename.
+      - ./prometheus/targets:/etc/prometheus/targets:ro
+      - ${INFRASOUND_DATA_ROOT}/prometheus:/prometheus
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=${PROMETHEUS_RETENTION_TIME:-5y}
+      - --storage.tsdb.retention.size=${PROMETHEUS_RETENTION_SIZE:-50GB}
+      - --web.enable-lifecycle
+    extra_hosts:
+      # Lets Prometheus scrape node-exporter's view of the host, and makes
+      # host.docker.internal usable if the Le Potato is reached via a host route.
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "${PROMETHEUS_BIND:-127.0.0.1}:${PROMETHEUS_PORT:-9090}:9090"
+
+  grafana:
+    image: grafana/grafana:11.6.0
+    container_name: infrasound-grafana
+    restart: unless-stopped
+    user: "${UID:-1000}:${GID:-1000}"
+    depends_on:
+      - prometheus
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - ${INFRASOUND_DATA_ROOT}/grafana:/var/lib/grafana
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-changeme}
+      # No outbound calls from a garage-monitoring box.
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+    ports:
+      - "${GRAFANA_BIND:-127.0.0.1}:${GRAFANA_PORT:-3000}:3000"
+
+  # Not in the PRD, but a years-long archive that silently fills its disk is a
+  # data-loss event. This exposes /backup free space so the alert below can fire.
+  node-exporter:
+    image: prom/node-exporter:v1.9.0
+    container_name: infrasound-node-exporter
+    restart: unless-stopped
+    command:
+      - --path.rootfs=/host
+      - --collector.filesystem.mount-points-exclude=^/(sys|proc|dev|host|etc)($$|/)
+    pid: host
+    volumes:
+      - /:/host:ro,rslave

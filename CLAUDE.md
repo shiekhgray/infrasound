@@ -29,9 +29,15 @@ Three components, each in its own directory, connected by two links:
   decodes the frame stream, reconstructs wall-clock timestamps, computes
   Welch PSD over a rolling window, and exposes Prometheus gauges. Local
   capture/buffer point only — not the permanent data store.
-- **`archive-machine/`** (currently empty — not yet built): intended as the
-  permanent miniSEED archive + Prometheus server + Grafana. The Le Potato
-  pushes to it via rsync; Prometheus scrapes the Le Potato (pull, not push).
+- **`archive-machine/`** (Docker Compose stack, runs on the archive box):
+  Prometheus + Grafana + node-exporter, provisioned from disk (dashboards/alerts
+  as code). Prometheus scrapes the Le Potato's exporter (pull, not push) via a
+  `file_sd_configs` target file; Grafana renders the time-series/heatmap panels
+  against it. See `archive-machine/README.md` for setup, network exposure, and
+  the metric-name contract the dashboards/alerts are written against. The
+  miniSEED archive tree and the Le Potato's rsync push into it are not yet
+  built — the destination directory layout is documented but nothing writes to
+  it yet.
 
 **The wire protocol is the seam between the first two components and is
 shared code, not just a shared spec**: `pico-firmware/src/frame.c`/`.h` and
@@ -132,8 +138,10 @@ order of fidelity:
 ## Current status
 
 Pico firmware and the Le Potato service's capture/PSD/Prometheus path are
-built and verified against real hardware. Not yet built: the miniSEED/SDS
-writer, rsync push to the archive machine (blocked on SSH key setup between
-the two machines — not something to provision automatically), and anything
-under `archive-machine/`. See `infrasound_prd.md`'s "Suggested build order"
+built and verified against real hardware. The `archive-machine/` monitoring
+stack (Prometheus, Grafana dashboards/alerts, node-exporter) is built but not
+yet deployed/scraping real data — it currently has no Le Potato to reach.
+Not yet built: the miniSEED/SDS writer and rsync push to the archive machine
+(blocked on SSH key setup between the two machines — not something to
+provision automatically). See `infrasound_prd.md`'s "Suggested build order"
 section for the authoritative up-to-date checklist.

@@ -1,0 +1,71 @@
+groups:
+  - name: infrasound-capture
+    rules:
+      # The Le Potato buffers 14 days locally and prunes only after a confirmed
+      # rsync (PRD Part 2, items 4 and 6), so a scrape outage is not immediate
+      # data loss -- but it does start a 14-day clock.
+      - alert: LePotatoExporterDown
+        expr: up{job="lepotato-infrasound"} == 0
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Le Potato exporter unreachable for 15m"
+          description: >-
+            No metrics from the Le Potato. Capture may still be running and
+            buffering locally; the local rolling window is the safety margin.
+            Check the WiFi link (MT7921AU) and the capture service.
+
+      - alert: LePotatoExporterDownExtended
+        expr: up{job="lepotato-infrasound"} == 0
+        for: 24h
+        labels:
+          severity: critical
+        annotations:
+          summary: "Le Potato unreachable for 24h -- local buffer is draining"
+          description: >-
+            At the 14-day default retention this is well inside the buffer, but
+            the archive has received nothing for a day. Verify rsync pushes are
+            landing before the buffer window closes.
+
+      # Both channels should always be producing PSD data while capture runs.
+      - alert: InfrasoundChannelStale
+        expr: |
+          up{job="lepotato-infrasound"} == 1
+          and on(instance)
+          count by (instance, channel) (infrasound_psd_amplitude) < 1
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Channel {{ $labels.channel }} has stopped reporting PSD"
+          description: >-
+            The exporter is up but a channel produced no PSD bins for 10m.
+            Suggests the Pico stream stalled for that sensor, or a SPI fault.
+
+  - name: archive-storage
+    rules:
+      # This is the system of record. Running out of disk is the failure mode
+      # that actually destroys data.
+      - alert: ArchiveDiskFillingUp
+        expr: |
+          node_filesystem_avail_bytes{job="archive-node", mountpoint="/backup"}
+          / node_filesystem_size_bytes{job="archive-node", mountpoint="/backup"}
+          < 0.15
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "Archive disk below 15% free"
+          description: "The miniSEED archive lives here and is never pruned."
+
+      - alert: ArchiveDiskCritical
+        expr: |
+          node_filesystem_avail_bytes{job="archive-node", mountpoint="/backup"}
+          / node_filesystem_size_bytes{job="archive-node", mountpoint="/backup"}
+          < 0.05
+        for: 15m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Archive disk below 5% free -- incoming rsync will fail"

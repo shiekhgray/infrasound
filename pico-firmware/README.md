@@ -5,7 +5,9 @@ the ADS1256 (geophone channel) and ADXL355 (accelerometer channel) are
 verified working on real hardware, streaming interleaved over USB CDC. The
 geophone is now wired in (input protection circuitry built, 220Ω series
 damping resistor, both coil halves biased to 2.5V) and tap-tested — see
-"Known limitations" below for the gain-tuning findings.
+"Known limitations" below for the gain-tuning findings. The PRD's "Pico↔SBC
+serial packet format" open question is now resolved — see "Binary frame
+format" below.
 
 ## What's here
 
@@ -14,10 +16,44 @@ damping resistor, both coil halves biased to 2.5V) and tap-tested — see
 - `src/adxl355.c` / `src/adxl355.h` — SPI1 driver: init/config (±2g range,
   125 Hz ODR), DRDY-interrupt flag, burst read of all three axes (20-bit
   signed counts).
-- `src/main.c` — polls both DRDY flags independently and prints `G,<count>,
-  <raw>` / `A,<count>,<x>,<y>,<z>` lines over USB CDC as each fires. Still a
-  bring-up sanity check, not the final binary frame format (PRD "Pico↔SBC
-  serial packet format" open question) — see "Known limitations" below.
+- `src/frame.c` / `src/frame.h` — binary frame encoder + CRC-8, shared by
+  both channels. See "Binary frame format" below.
+- `src/main.c` — polls both DRDY flags independently and streams one binary
+  frame per sample over USB CDC as each fires.
+
+## Binary frame format
+
+Fixed-size, 20 bytes, little-endian:
+
+| Offset | Size | Field |
+|---|---|---|
+| 0 | 2 | Sync: `0xAA 0x55` |
+| 2 | 1 | Source tag: `0x00`=stream-start (one-shot, sent once at boot), `0x01`=geophone, `0x02`=accel |
+| 3 | 4 | Per-channel monotonic sample counter (uint32) |
+| 7 | 12 | Payload: 3× int32, sign-extended raw counts. Geophone uses slot 0 only (slots 1–2 zero-padded); accel uses all 3 (x, y, z) |
+| 19 | 1 | CRC-8 (poly `0x07`, init `0x00`, no reflection) over bytes 2–18 |
+
+Design notes:
+- **Fixed-size over length-prefixed**: combined throughput (225 frames/sec ×
+  20 bytes ≈ 4.5 KB/s) is far under USB CDC's limits, so the geophone's 8
+  bytes of padding cost nothing and the host parser never needs to peek a
+  length field before knowing how much to read.
+- **2-byte sync, not 1**: lowers the odds that raw ADC/accel data
+  accidentally looks like a sync marker during a resync scan (dropped byte,
+  host attaching mid-stream, Pico reset mid-frame).
+- **CRC-8, not XOR**: USB already CRCs the link itself, so the frame
+  checksum's job is confirming a candidate sync point during resync is real,
+  not catching wire-level corruption. CRC-8 catches error patterns (e.g. two
+  same-position bit flips in different bytes) a plain XOR would miss, at
+  negligible extra compute.
+- **Stream-start marker**: sent once, right after init, before the sampling
+  loop starts. Lets the host detect a fresh Pico boot/reset (power cycle,
+  watchdog reset, USB replug mid-session) and re-anchor its wall-clock
+  reference, instead of assuming the first bytes it happens to see are
+  sample zero.
+- Output goes through `putchar_raw()`, not `printf()`/`putchar()` — stdio's
+  CR/LF translation would otherwise corrupt any payload byte equal to
+  `0x0A`.
 
 Pin mapping matches `infrasound_prd.md` exactly:
 - ADS1256 (SPI0): SCK=GP18, MOSI=GP19, MISO=GP16, CS=GP17 (manual), DRDY=GP20.
@@ -51,11 +87,14 @@ the Pico in (mounts as a USB mass-storage device), then copy the `.uf2` over.
 
 ## Bench test checklist
 
-1. Flash, connect via USB, open the serial port (e.g. `screen /dev/ttyACM0
-   115200` or any terminal — baud rate is irrelevant over CDC but most tools
-   want a value).
-2. Confirm `G,...` and `A,...` lines interleave without one stalling the
-   other, and that both counters increment without gaps.
+1. Flash, connect via USB. The stream is binary (see "Binary frame format"
+   above), so a plain terminal won't render it usefully — either write a
+   small decoder, or eyeball raw bytes with something like
+   `stdbuf -o0 cat /dev/ttyACM0 | od -An -tx1` and check for the `aa 55`
+   sync pattern recurring every 20 bytes.
+2. Confirm geophone (`0x01`) and accel (`0x02`) frames interleave without
+   one stalling the other, and that each source's counter increments
+   without gaps.
 3. Confirm ADXL355 Z-axis counts sit near +1g (~262144 counts at the ±2g
    range) at rest, consistent with its axis mounted close to vertical.
 4. Multimeter-check DRDY/CS/PDWN read ~3.3V, not 5V or floating, before
@@ -93,14 +132,18 @@ the Pico in (mounts as a USB mass-storage device), then copy the `.uf2` over.
   +-8388608) on strong local events. 16x/32x (codes 4/5) are the fallback
   middle ground if 64x turns out too hot.
 
-- **Text-per-sample throughput is well under the configured 100/125 SPS.**
-  `printf()` over USB CDC in this SDK is slow enough per call that the
-  DRDY-triggered read loop can't keep up with a full 100Hz text stream —
-  observed throughput during bring-up was closer to 17-18 samples/sec on the
-  ADS1256 channel alone. This doesn't indicate a hardware or timing problem
-  (DRDY, self-cal, and SPI are all confirmed correct); it's exactly why the
-  PRD scopes a binary frame format as separate follow-up work rather than
-  shipping text framing as the final protocol.
+- **Text-per-sample throughput was well under the configured 100/125 SPS —
+  resolved by switching to the binary frame format.** `printf()` over USB
+  CDC in this SDK was slow enough per call that the DRDY-triggered read loop
+  couldn't keep up with a full 100Hz text stream — observed throughput
+  during bring-up was closer to 17-18 samples/sec on the ADS1256 channel
+  alone. This never indicated a hardware or timing problem (DRDY, self-cal,
+  and SPI were all confirmed correct); it was exactly why the PRD scoped a
+  binary frame format as separate follow-up work rather than shipping text
+  framing as the final protocol. `main.c` now sends `frame_encode()` output
+  via `putchar_raw()` instead of `printf()` — re-confirm actual sustained
+  throughput on hardware once the Le Potato-side decoder exists to measure
+  against.
 - **ADS1256 self-cal duration scales with DRATE.** A fixed short delay after
   `CMD_SELFCAL` isn't enough margin at 100 SPS (self-cal takes several
   conversion cycles, i.e. tens of ms at this rate, not the ~1ms it'd take at

@@ -285,22 +285,35 @@ physically co-aligned vertical |
 
 ## Suggested build order (for Claude Code plan mode)
 
-1. Pico firmware: bring up ADS1256 alone (single channel, verify DRDY-driven reads
-   and raw counts look sane) before adding ADXL355
-2. Pico firmware: add ADXL355, verify both streams interleave over serial without
-   one blocking the other
-3. Le Potato: serial reader + wall-clock reconstruction, verified against known Pico
-   sample counts
+1. ~~Pico firmware: bring up ADS1256 alone~~ — **done**, bench-tested on real
+   hardware. See `pico-firmware/README.md`.
+2. ~~Pico firmware: add ADXL355~~ — **done**, both streams interleave correctly.
+   Binary frame format (sync + CRC-8 + stream-start marker) also done, replacing
+   the original bring-up text protocol — see `pico-firmware/README.md` "Binary
+   frame format".
+3. ~~Le Potato: serial reader + wall-clock reconstruction~~ — **done**.
+   `le-potato-service/serial_reader.py` (verified against real Pico hardware:
+   1700+ frames, 0 CRC failures, 0 counter gaps) and `wallclock.py` (hourly
+   resync, handles Pico reset via stream-start marker and uint32 counter
+   wraparound). See `le-potato-service/README.md`.
 4. Le Potato: miniSEED/SDS writer, verified by round-tripping a short capture through
-   ObsPy's reader
-5. Le Potato: ring buffer + Welch PSD, sanity-checked against a known test signal
-   (e.g. tap the geophone, confirm a broadband transient shows up)
-6. Le Potato: Prometheus exporter, verified via `curl localhost:<port>/metrics`
+   ObsPy's reader — **not started**. Wall-clock timestamps are already computed
+   by step 3's code but currently unused past that point; this is what would
+   consume them.
+5. ~~Le Potato: ring buffer + Welch PSD~~ — **done**. `ring_buffer.py` + `psd.py`.
+   Sanity-checked against a synthetic Pico with known injected tones (7 Hz
+   geophone, 3 Hz accel) — both showed up as isolated peaks in the correct
+   frequency bin, orders of magnitude above the noise floor elsewhere.
+6. ~~Le Potato: Prometheus exporter~~ — **done**. `exporter.py` + `service.py`,
+   verified via `curl localhost:9110/metrics` against both the synthetic test
+   and real Pico hardware.
 7. Le Potato → archive machine: rsync push script/timer + retention/pruning logic,
    tested by killing the network mid-transfer and confirming no data loss and no
-   premature pruning
+   premature pruning — **not started**. Blocked on SSH key setup between the two
+   machines (see open questions below).
 8. Archive machine: Prometheus scrape config pointed at the Le Potato, Grafana panels
-   (time series, then heatmap)
+   (time series, then heatmap) — **not started**. The Le Potato side (step 6) is
+   ready to be scraped; this step is just archive-machine-side config now.
 
 ## Open questions to confirm before/during implementation
 
@@ -311,8 +324,10 @@ physically co-aligned vertical |
 - Exact SEED channel-band letter for 100 sps (H vs S band) — worth a quick lookup
   against the current SEED convention table
 - Whether X/Y axes of the ADXL355 are logged or discarded
-- Pico↔SBC serial packet format — the sketch above is a starting point, not a fixed
-  spec
+- ~~Pico↔SBC serial packet format~~ — resolved: fixed-size 20-byte binary frame
+  (2-byte sync, source tag, 4-byte per-channel counter, 3×int32 payload, CRC-8).
+  See `pico-firmware/README.md` "Binary frame format" for the full layout and
+  rationale.
 - Prometheus scrape interval vs. the 10s PSD window — confirm alignment so gauges
   aren't read mid-update
 - Local retention window on the Le Potato (default suggested: 14 days) and rsync
@@ -320,3 +335,11 @@ physically co-aligned vertical |
   network link is flakier than expected
 - SSH key setup between Le Potato and the archive machine — needs to exist before the
   rsync step can be built/tested; not something Claude Code can provision on its own
+- Physical units for the PSD/band-RMS gauges — currently raw ADC/accelerometer
+  counts (`le-potato-service/psd.py`), not volts/velocity or g/acceleration.
+  Converting requires picking and verifying conversion factors (geophone's
+  28.8 V/(m/s) sensitivity combined with the ADS1256's 64x PGA gain and 2.5V
+  reference; the ADXL355's 3.9ug/LSB at ±2g) — a calibration decision, not a
+  plumbing change. Trends/relative comparisons work fine on raw counts in the
+  meantime; absolute physical values won't be meaningful until this is
+  addressed.

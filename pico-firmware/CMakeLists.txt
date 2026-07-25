@@ -12,12 +12,14 @@ add_executable(infrasound_pico
     src/main.c
     src/ads1256.c
     src/adxl355.c
+    src/frame.c
 )
 
 target_include_directories(infrasound_pico PRIVATE src)
 
-# USB CDC carries both debug prints (bring-up) and the sample stream (later
-# milestones) — see PRD open question on packet framing.
+# USB CDC carries the boot-time text diagnostics (ads1256_diag_dump /
+# adxl355_diag_dump) followed by the binary frame stream (frame.h) — the two
+# don't interleave since diagnostics only run once before sampling starts.
 pico_enable_stdio_usb(infrasound_pico 1)
 pico_enable_stdio_uart(infrasound_pico 0)
 

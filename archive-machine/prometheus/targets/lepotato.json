@@ -1,6 +1,6 @@
 [
   {
-    "targets": ["lepotato.local:9110"],
+    "targets": ["192.168.10.142:9110"],
     "labels": {
       "instance": "lepotato",
       "station": "GARGE"

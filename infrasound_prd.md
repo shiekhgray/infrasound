@@ -311,9 +311,18 @@ physically co-aligned vertical |
    tested by killing the network mid-transfer and confirming no data loss and no
    premature pruning — **not started**. Blocked on SSH key setup between the two
    machines (see open questions below).
-8. Archive machine: Prometheus scrape config pointed at the Le Potato, Grafana panels
-   (time series, then heatmap) — **not started**. The Le Potato side (step 6) is
-   ready to be scraped; this step is just archive-machine-side config now.
+8. ~~Archive machine: Prometheus scrape config pointed at the Le Potato, Grafana
+   panels (time series, then heatmap)~~ — **done**, deployed and live on the
+   archive box (`foxbox`, 192.168.10.211). See `archive-machine/README.md`.
+   Running unattended for a few days to characterize the noise floor; an
+   initial look showed both channels agreeing on a shared ~19 Hz peak (likely
+   a nearby mechanical source, not infrasound), with the 5–10 Hz band of
+   primary interest quiet by comparison. Two things this step surfaced that
+   aren't built yet: `prometheus/alerts.yml`'s severity tiers assume the
+   14-day local buffer from step 7 below, which doesn't exist, so an outage
+   today loses raw data immediately rather than after 14 days; and CRC/counter
+   gaps from `serial_reader.py` aren't exported as a metric, so a flaky
+   Le Potato USB/WiFi link won't show up in Grafana, only in its logs.
 
 ## Open questions to confirm before/during implementation
 
@@ -328,13 +337,25 @@ physically co-aligned vertical |
   (2-byte sync, source tag, 4-byte per-channel counter, 3×int32 payload, CRC-8).
   See `pico-firmware/README.md` "Binary frame format" for the full layout and
   rationale.
-- Prometheus scrape interval vs. the 10s PSD window — confirm alignment so gauges
-  aren't read mid-update
+- ~~Prometheus scrape interval vs. the 10s PSD window~~ — resolved: 15s scrape
+  against the 10s PSD window, deliberately not a divisor of it so scrapes drift
+  across the update boundary instead of aliasing onto it (a torn read then
+  corrupts at most one sample). See `archive-machine/README.md` "Scrape
+  interval vs. the 10s PSD window" for the full rationale and the better
+  long-term fix (double-buffer the exporter's gauge set).
 - Local retention window on the Le Potato (default suggested: 14 days) and rsync
   cadence (default suggested: hourly) — confirm these defaults fit, adjust if the
-  network link is flakier than expected
+  network link is flakier than expected. Not built yet — today there is no local
+  retention beyond the 10s PSD ring buffer, so this is not just a tuning
+  question but a real gap until step 7 above is built.
 - SSH key setup between Le Potato and the archive machine — needs to exist before the
   rsync step can be built/tested; not something Claude Code can provision on its own
+- `lepotato.local` (mDNS) does not reliably resolve from the archive machine —
+  neither the host nor the Prometheus container could resolve it, for reasons
+  not fully diagnosed (avahi-daemon is running, nss-mdns is installed). Worked
+  around by pointing `prometheus/targets/lepotato.json` at the Le Potato's
+  static-ish LAN IP directly. Revisit if the Le Potato's IP ever changes via
+  DHCP — there's no reservation for it currently.
 - Physical units for the PSD/band-RMS gauges — currently raw ADC/accelerometer
   counts (`le-potato-service/psd.py`), not volts/velocity or g/acceleration.
   Converting requires picking and verifying conversion factors (geophone's

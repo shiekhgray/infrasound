@@ -138,9 +138,35 @@ order of fidelity:
 ## Current status
 
 Pico firmware and the Le Potato service's capture/PSD/Prometheus path are
-built and verified against real hardware. The `archive-machine/` monitoring
-stack (Prometheus, Grafana dashboards/alerts, node-exporter) is built but not
-yet deployed/scraping real data — it currently has no Le Potato to reach.
+built and verified against real hardware. `archive-machine/` is deployed and
+live on the archive box (`foxbox`, 192.168.10.211): Prometheus is scraping
+the Le Potato's exporter at its real LAN IP (mDNS via `lepotato.local` didn't
+resolve reliably, so the target file uses the IP directly — see
+`prometheus/targets/lepotato.json`), and both `infrasound_band_rms` and
+`infrasound_psd_amplitude` are flowing into Grafana for both channels.
+Grafana's admin password has been changed from the `changeme` default.
+Currently running unattended to characterize the noise floor over a few
+days — an initial look showed a shared ~19 Hz peak on both the geophone and
+accelerometer (same source, both sensors agree — a good A/B sign), with the
+5–10 Hz band of primary interest quiet by comparison.
+
+Two gaps worth knowing about before reading too much into the alerts or
+leaving this unattended for a while:
+- `prometheus/alerts.yml`'s severity tiers (15m warning / 24h critical)
+  assume the Le Potato buffers 14 days locally before pruning. That local
+  buffer is the not-yet-built miniSEED/SDS writer (see below) — today
+  `ring_buffer.py` only holds a 10s rolling window to feed the next PSD
+  computation, so an outage does not currently have a 14-day grace period;
+  raw data during any gap is simply lost, though the derived PSD/RMS metrics
+  already scraped remain in Prometheus.
+- CRC failures and counter gaps are logged by `serial_reader.py` but not
+  exported as a metric, so a flaky USB/WiFi link on the Le Potato won't show
+  up in Grafana — only in that service's logs.
+
+A systemd unit to run `le-potato-service` unattended (rather than ad hoc) was
+in progress as of the last check-in; confirm it's in place and not
+restart-looping before trusting multi-day unattended runs.
+
 Not yet built: the miniSEED/SDS writer and rsync push to the archive machine
 (blocked on SSH key setup between the two machines — not something to
 provision automatically). See `infrasound_prd.md`'s "Suggested build order"

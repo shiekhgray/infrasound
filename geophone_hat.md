@@ -92,10 +92,133 @@ Total new signals between the Potato header and the Pico (7 wires/traces):
 
 ## Open items
 
-- Not yet laid out in KiCad.
-- Geophone clamp circuit values to carry over unchanged from the existing
-  bolt-on board — see `infrasound_prd.md`'s "Input protection" note (series
-  resistor + BAT54S dual Schottky clamp per lead).
+- Geophone clamp circuit, updated from schematic review (2026-07-25) —
+  **implemented in schematic**:
+  - Series resistors (R21–28): **4.7kΩ**, not 100k — depends on the ADS1256
+    input buffer being enabled, which is a firmware change queued below.
+    4.7k keeps clamp-diode leakage offset small and fault current ~1mA,
+    with negligible noise/gain cost once BUFEN is on.
+  - Clamp diodes: **BAT54S, SOT-23** (JLC basic part) — one dual-series
+    package per input line (pin 2/K to +5V, pin 1/A to GND, pin 3/COM to
+    signal), 8 parts total replacing 16 through-hole 1N4148s. Schottky Vf
+    (~0.3V) conducts before the ADS1256's internal ESD diodes; silicon
+    1N4148s (~0.7V) would not.
+  - Topology is **clamp on the geophone side of the series R** (geo →
+    clamped node → 4.7k → AIN). This deliberately deviates from the PRD's
+    "clamp at the ADC input" note, and is the better arrangement here:
+    clamp leakage lands on the ~375Ω coil node (~75µV offset) instead of
+    across the 4.7k (~1mV), transients are caught at the connector before
+    entering the board, the 4.7k then isolates the ADC pin from even the
+    clamped node, and clamp current is inherently limited by the coil
+    resistance (~27mA worst case vs the BAT54S's 200mA rating). Do not
+    "fix" this back to the PRD arrangement.
+- Damping resistor (R17–20): 330Ω is an unverified LLM suggestion, and the
+  geophone is an unidentified Chinese unit with no datasheet — characterize
+  it empirically before committing (see "Damping resistor" section below).
+- Power — **implemented**: Pi 5V enters the Pico at **VSYS** (not VBUS)
+  through D9 (SS14) in the VSYS branch only, so a USB debug cable and Pi
+  power diode-OR cleanly at VSYS (D9 vs the Pico's onboard MBR120), while
+  the analog rail (ADS1256/clamps/buffers) sees the Pi's full 5V — the
+  ADS1256 board's ADR03 2.5V reference has a 4.5V minimum supply and can't
+  afford a diode drop off a sagging Pi rail. Layout check: D9 anode faces
+  the +5V rail, cathode (band) faces VSYS; a reversed D9 fails silently
+  (Pico never powers from the Pi). Known quirk: powered over USB with the
+  Pi off, the Pico + ADXL355 run but the ADS1256 is dark (it's on the Pi
+  side of D9) — expected, not a fault.
+- 2.5V bias: one shared RC-filtered divider (47k/47k + 10µF/10nF, ~0.7Hz
+  corner) feeding all four buffer inputs — implemented.
+- `v1p8ana`/`v1p8dig` marked as KiCad no-connects (done); same treatment
+  for `int1`/`int2` unless deliberately reserved as named nets for future
+  FIFO/interrupt use.
 - Confirm final choice of spare GPIOs against the Le Potato's actual pin
   reservations (avoid pins 27/28, reserved for HAT ID EEPROM, if HAT-spec
   compliance ever matters) before finalizing layout.
+
+## Firmware/service changes queued for when the HAT arrives
+
+**Do not apply these while the hand-wired board is in service** — the
+current firmware's assumptions match the current hardware. These are the
+changes the HAT design requires, in rough order of necessity:
+
+1. **Enable the ADS1256 input buffer (BUFEN).** `ads1256.c`'s init writes
+   MUX/ADCON/DRATE but never STATUS, so BUFEN sits at its reset default:
+   off. Buffer-off input impedance at PGA 64 is only a few kΩ — the HAT's
+   4.7k series resistors would cause massive gain error against that. One
+   register write in `ads1256_init()` (STATUS register 0x00, BUFEN is bit
+   1). Two side effects to re-verify on the bench: buffered input range
+   shrinks to AGND..AVDD−2V (0–3V at our 5V supply — the HAT's 2.5V bias
+   sits inside it, but confirm), and tap-test amplitudes will shift
+   slightly, so re-baseline against the "Known limitations" numbers in
+   `pico-firmware/README.md`.
+
+2. **Stream over UART0, not USB CDC.** `main.c` currently emits frames via
+   `putchar_raw()` (USB stdio). Switch to direct `uart_write_blocking()` on
+   uart0 (GP0/GP1) at **460800 baud** — worst case with 3 geophones + accel
+   is ~8.5 kB/s against ~46 kB/s available at that rate. Prefer direct UART
+   writes over stdio-over-UART to keep CR/LF translation out of the binary
+   stream (same reasoning as the existing `putchar_raw` comment).
+   Service side: `serial_reader.py` never sets a baud rate (USB CDC ignores
+   it); it will need `termios` input/output speed set to match. The device
+   on the Potato will not be `/dev/ttyACM0` — Amlogic header UARTs show up
+   as `/dev/ttyAML*` (the `/dev/serial0` symlink is a Raspberry Pi
+   convention and may not exist). Likely needs the uart-a device-tree
+   overlay enabled via Libre Computer's `ldto` tool; verify the resulting
+   device name, and confirm no serial console (getty/bootloader) is
+   attached to that UART before trusting the link.
+
+3. **SWD flashing via OpenOCD** replaces the BOOTSEL/UF2 flow and
+   `flash.sh`. OpenOCD ≥ 0.12 (RP2040 support) on the Potato with the
+   `linuxgpiod` interface driver (see "Programming/debugging" above for why
+   not `bcm2835gpio`), pins per the signal table.
+
+4. **Multi-geophone mux cycling** (only when the X/Y horizontals actually
+   get populated — single-geophone v1 needs none of this). The ADS1256 is
+   one ADC behind a mux, so N channels means cycling: on each DRDY, write
+   MUX for the *next* channel, issue SYNC + WAKEUP, then RDATA the
+   conversion that just completed. To keep ~100 SPS per channel with 3
+   geophones, raise DRATE to 500 SPS (the ADS1256's filter settles in one
+   conversion after SYNC, so cycled channels are fully settled — this is
+   the datasheet-documented pattern). This obsoletes the simple
+   DRDY-flag→read loop in `main.c`. Wire protocol grows new source tags
+   (keep 0x01 = geo-Z; add e.g. 0x03/0x04 for geo-X/geo-Y) — that touches
+   `frame.h`/`frame.c` and `frames.py` **in lockstep** (shared code, not
+   shared spec — see CLAUDE.md), plus `service.py`'s CHANNELS map, ring
+   buffers, and exporter channel labels. Link bandwidth is a non-issue on
+   either USB or 460800-baud UART.
+
+## Damping resistor: EG-4.5-II — leave DNP (or 12k for 0.7)
+
+The element is identified from its can markings ("Geophone 4.5Hz / 375Ohm
+Vertical / EG-4.5-II 28.8V/m/s / SM6V07838"): an **EGL EG-4.5-II**, a clone
+of the Sensor/ION SM-6 (the serial prefix "SM6V" = SM-6-type, Vertical).
+Published specs (egl-geo.com product page): natural frequency 4.5 Hz ±10%,
+coil 375Ω ±5%, open-circuit sensitivity 28.8 V/m/s ±5%, **moving mass
+11.3g**, **damping 0.6 ±5%** (no load condition stated — read as
+open-circuit; modern 4.5 Hz exploration elements are internally damped to
+~0.6 specifically so they need no external damping resistor, and 0.6 of
+critical is the standard exploration damping).
+
+The math with the real moving mass — shunt-added damping is
+ζ_shunt = G²/(2·m·ω₀·(R_coil+R_shunt)) ≈ 1298/(375+Rs) for this element:
+
+- **330Ω** (early LLM suggestion, never derived): adds ζ ≈ 1.84 on top of
+  the native 0.6 → total ≈ 2.4, grossly overdamped, and divides the signal
+  by 2.1×. **220Ω** (fitted, was on hand): total ≈ 2.8. Both wrong.
+- **Target 0.7 total** needs only ζ ≈ 0.1 added → Rs ≈ 12.6k; use **12kΩ**
+  (E24), which passes 97% of the signal.
+- The HAT's bias network (2×100k to the 2.5V buffer) adds only ζ ≈ 0.006 —
+  negligible, no correction needed.
+
+**Decision: keep the damper footprints (R17–20) but populate nothing** —
+run at the native 0.6, full signal, one less part. If bench data ever
+argues for 0.7, populate 12k.
+
+Verification tap test (do once, since this is a budget clone and the
+spec's load condition is unstated): at ζ ≈ 0.6 a tap response shows a
+single overshoot of ~10% of the initial peak and then dead; at 0.7, ~5%.
+If the open-circuit tap test instead rings visibly for multiple swings,
+the 0.6 spec is wrong — measure the first-overshoot ratio x = A_overshoot
+/ A_peak, get ζ = −ln(x)/√(π² + ln²(x)), and resize Rs from the formula
+above. Damping matters here because the 5–10 Hz band of primary interest
+sits directly on the 4.5 Hz resonance — an underdamped peak colors exactly
+those measurements.
